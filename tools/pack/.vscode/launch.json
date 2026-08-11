@@ -1,0 +1,20 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Python: Debug CLI (Export Mode)",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "renamer.cli",
+            "args": [
+                "run",
+                "D:\\My_Projects\\PROJECTS\\sollar_can_tool",
+                "--output", "D:\\My_Projects\\PROJECTS\\sollar_can_tool_output",
+                "--suffix", ".bak",
+                "--dry-run"
+            ],
+            "console": "integratedTerminal",
+            "justMyCode": false
+        }
+    ]
+}

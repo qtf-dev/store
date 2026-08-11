@@ -1,0 +1,25 @@
+# Python 编译与缓存文件
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+
+# 虚拟环境
+.venv/
+venv/
+ENV/
+
+# PyInstaller 打包产物
+build/
+dist/
+*.spec
+
+# 运行测试产生的临时输出目录
+output/
+*_output/
+
+# VSCode 个人配置 (保留标准调试文件)
+.vscode/*
+!.vscode/launch.json
+!.vscode/settings.json
