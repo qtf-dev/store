@@ -1,0 +1,34 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-24 16:42:06
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-13 17:14:17
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\include\dronecan.h
+ * @Description: 
+ * 
+ */
+#ifndef __DRONECAN_H
+#define __DRONECAN_H
+
+#include "canard.h"
+#include "dronecan_config.h"
+#include "dronecan_driver.h"
+#include "dronecan_node.h"
+#include "dronecan_param.h"
+#include "dronecan_actuator.h"
+
+#ifdef USE_DEBUG
+    #include "dronecan_debug.h"
+#endif
+
+
+
+extern dronecan_actuator_t dronecan_actuator; ///> 执行器外部接口
+
+void dronecan_init(void);
+void dronecan_push_pop_fast_loop(void);
+void droencan_task_1Hz(void);
+
+void dronecan_publish_actuator_status(void);
+
+#endif

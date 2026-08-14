@@ -1,0 +1,44 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-22 17:22:11
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-07-24 16:48:46
+ * @FilePath: \mspm0g3570_dronecan\components\hal\include\hal_can.h
+ * @Description: 
+ * 
+ */
+#ifndef __HAL_CAN_H
+#define __HAL_CAN_H
+
+#include "ti_msp_dl_config.h"
+#include "ring_buffer.h"
+#include "sollar_def.h"
+
+
+#define CAN_RX_CAPACITY 8U
+
+typedef struct 
+{
+    uint32_t id;
+    uint8_t  dlc;
+    uint8_t  data[8];
+   
+}can_frame_t;
+
+typedef enum
+{
+    HAL_OK = 0,
+    HAL_FALSE,
+    HAL_TIMEOUT,
+}HAL_Status_t;
+
+
+void HAL_MCAN_Init(void);
+
+HAL_Status_t HAL_MCAN_Send(can_frame_t* frame);
+HAL_Status_t HAL_MCAN_Recive(can_frame_t* frame);
+
+HAL_Status_t HAL_MCAN_Preemp_Send(can_frame_t* frame);
+
+
+#endif

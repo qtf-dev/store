@@ -1,0 +1,126 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-08-13 09:53:10
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-13 17:36:22
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_actuator.c
+ * @Description: 
+ * 
+ */
+#include "dronecan_actuator.h"
+#include "sollar_def.h"
+
+#include "uavcan.equipment.actuator.ArrayCommand.h"
+#include "uavcan.equipment.actuator.Status.h"
+
+
+dronecan_actuator_t dronecan_actuator;
+
+
+/**
+ * @brief: 接收来自上位机广播的执行器指令消息
+ * @param[in] transfer 接收消息
+ * @note    此函数需要注册接收消息，注册该消息自动回调处理
+ */
+static void get_actuator_broadcast_arrayCmd_handle(const CanardRxTransfer *transfer) 
+{
+    struct uavcan_equipment_actuator_ArrayCommand cmd_msg;
+    actuator_callback_t* callback = &(dronecan_actuator.callback);
+    
+    if (uavcan_equipment_actuator_ArrayCommand_decode(transfer, &cmd_msg) == true)
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+        return;
+    } 
+    // 遍历数组，寻找 actuator_id
+    for (uint8_t i = 0; i < cmd_msg.commands.len; i++) 
+    {
+        if (cmd_msg.commands.data[i].actuator_id != dronecan_actuator.actuator_id) ///> 暂时只支持一个执行器，后续再修改
+        {
+            continue;
+        }   
+        // 提取控制类型和目标值
+        uint8_t type = cmd_msg.commands.data[i].command_type;
+        float target = cmd_msg.commands.data[i].command_value;
+
+        switch (type)
+        {
+        case UAVCAN_EQUIPMENT_ACTUATOR_COMMAND_COMMAND_TYPE_UNITLESS:
+            CHECK_NULL_CONTINUE(callback->unitless_callback);
+            callback->unitless_callback(target);
+            break;
+        case UAVCAN_EQUIPMENT_ACTUATOR_COMMAND_COMMAND_TYPE_POSITION:
+            CHECK_NULL_CONTINUE(callback->postion_callback);
+            callback->postion_callback(target);
+            break;
+        case UAVCAN_EQUIPMENT_ACTUATOR_COMMAND_COMMAND_TYPE_FORCE:
+            CHECK_NULL_CONTINUE(callback->force_callback);
+            callback->force_callback(target);
+            break;
+        case UAVCAN_EQUIPMENT_ACTUATOR_COMMAND_COMMAND_TYPE_SPEED:
+            CHECK_NULL_CONTINUE(callback->speed_callback);
+            callback->speed_callback(target);
+            break;
+        case UAVCAN_EQUIPMENT_ACTUATOR_COMMAND_COMMAND_TYPE_PWM:
+            CHECK_NULL_CONTINUE(callback->pwm_callback);
+            callback->pwm_callback(target);
+            break;   
+        default:
+            break;
+        }
+    }
+
+}
+
+void dronecan_actuator_init(void)
+{
+    set_actuator_id(1);
+
+    /* 注册广播消息回调 */
+    NODE_BROADCAST_ADD(UAVCAN_EQUIPMENT_ACTUATOR_ARRAYCOMMAND_ID, UAVCAN_EQUIPMENT_ACTUATOR_ARRAYCOMMAND_SIGNATURE, get_actuator_broadcast_arrayCmd_handle);
+}
+
+
+/**
+ * @brief: 设置本地执行器ID号
+ * @param[in] actuator_id 想设定的ID，0-255，默认0
+ */
+void set_actuator_id(uint8_t actuator_id)
+{
+    dronecan_actuator.actuator_id = actuator_id;
+} 
+
+/**
+ * @brief: 获取本地执行器ID号
+ * @return 本地执行器ID号
+ */
+uint8_t get_actuator_id(void)
+{
+    return dronecan_actuator.actuator_id;
+}
+
+void publish_actuator_status(void) 
+{
+    struct uavcan_equipment_actuator_Status status_msg;
+    uint8_t payload[UAVCAN_EQUIPMENT_ACTUATOR_STATUS_MAX_SIZE];
+    
+    // 填充实际物理数据
+    status_msg.actuator_id = dronecan_actuator.actuator_id; 
+    status_msg.position = dronecan_actuator.position;       ///> 不支持可设置0
+    status_msg.force = dronecan_actuator.force;             ///> 不支持可设置0
+    status_msg.speed = dronecan_actuator.speed;             ///> 不支持可设置0
+    status_msg.power_rating_pct = dronecan_actuator.power_rating_pct;   
+    
+    // 打包数据
+    uint16_t payload_len = (uint16_t)uavcan_equipment_actuator_Status_encode(&status_msg, payload);
+    
+    static uint8_t status_transfer_id = 0;
+    
+    dronecan_broadcast(UAVCAN_EQUIPMENT_ACTUATOR_STATUS_SIGNATURE,
+        UAVCAN_EQUIPMENT_ACTUATOR_STATUS_ID,
+        &status_transfer_id,
+        payload,
+        payload_len,
+        CANARD_TRANSFER_PRIORITY_LOW);
+}
+

@@ -1,0 +1,65 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-08-05 17:39:07
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-07 15:24:40
+ * @FilePath: \at32l021g8u7_contact_boot\include\bootloader.h
+ * @Description: 
+ * 
+ */
+#ifndef __BOOTLOADER_H
+#define __BOOTLOADER_H
+
+#include "at32l021_config.h"
+#include "hal_can.h"
+#include "hal_type.h"
+
+#define FW_INFO_START       0x08003C00ULL //Firwarm info 1KB
+
+#define APP_START_ADDR      0x08004000ULL  //boot 0x08000000ULL, 15KB
+#define APP_END_ADDR        0x08004000ULL
+
+#define RAM_START_ADDR      0x20000000ULL  //9KB
+#define RAM_END_ADDR        0x200023FFULL  
+
+typedef void (* app_entry_t) (void);
+
+#define CAN_ID_CMD_CONNECT  0x18000001ULL
+#define CAN_ID_CMD_ACK      0x18000002ULL
+#define CAN_ID_CMD_ERASE    0x18000003ULL
+#define CAN_ID_CMD_PROGRAM  0x18000004ULL
+#define CAN_ID_CMD_VERIFY   0x18000005ULL
+
+typedef void (* process_can_t)(hal_can_msg_t* can_frame);
+
+
+#pragma pack(1)
+
+typedef struct
+{
+    uint32_t magicword; // 0x5AA5A55A;
+    uint32_t fw_size;
+    uint32_t crc32;
+    uint32_t version;   //0x01000000: V1.0.0
+    uint32_t update_req; //0x12345678;
+    /* data */
+}FW_Info_t;
+
+#pragma pack()
+
+typedef enum
+{
+    ACK_SUCCESS = 0,
+    ACK_ERR_ERASE,
+    ACK_ERR_READ,
+    ACK_ERR_WRITE,
+    ACK_ERR_CRC32,
+    ACK_ERR_ADDR,
+}ack_status_t;
+
+void boot_init(void);
+void boot_process_can_cmd(hal_can_msg_t* can_frame);
+
+
+#endif
+

@@ -24,7 +24,7 @@ cd bulk-suffix-renamer
 
 # 2. 创建并激活虚拟环境
 python -m venv .venv
-.\.venv\Scripts\Activate.ps1
+(Set-ExecutionPolicy -Scope Process -ExecutionPolicy RemoteSigned) ; (& .\.venv\Scripts\Activate.ps1)  
 
 # 3. 以可编辑模式安装
 pip install -e .

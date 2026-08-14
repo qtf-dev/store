@@ -1,0 +1,51 @@
+#ifndef __DRONECAN_NODE_H
+#define __DRONECAN_NODE_H
+
+#include "uavcan.protocol.NodeStatus.h"
+#include "dronecan_config.h"
+#include "dronecan_driver.h"
+
+typedef struct 
+{
+    uint8_t node_mode;
+    uint8_t node_health;
+
+}dronecan_node_status;
+
+typedef struct 
+{
+    uint64_t started_at_us;
+    uint32_t uptime_sec;
+
+}dronecan_node_time;
+
+typedef struct 
+{
+    dronecan_node_status node_status;
+    dronecan_node_time   node_time;
+
+    uint16_t vendor_status_code;
+    uint8_t node_unique_id[16];
+    uint8_t node_tid;
+
+}dronecan_node_t;
+
+dronecan_node_t dronecan_node;
+
+void dronecan_node_init(uint8_t node_id);
+
+void set_local_node_id(uint8_t node_id);
+
+bool dronecan_set_node_mode(uint8_t node_mode);
+uint8_t dronecan_get_node_mode(void);
+
+bool dronecan_set_node_health(uint8_t node_health);
+uint8_t dronecan_get_node_health(void);
+
+#ifdef USE_DYNAMIC_NODE_ID
+void dronecan_send_dna_broadcast_request(uint8_t preferred_node_id);
+#endif
+
+void dronecan_publish_node_status(void);
+
+#endif

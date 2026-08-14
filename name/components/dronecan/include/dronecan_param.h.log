@@ -1,0 +1,63 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-31 11:04:31
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-03 15:46:23
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\include\dronecan_param.h
+ * @Description: 
+ * 
+ */
+#ifndef __DRONECAN_PARAM_H
+#define __DRONECAN_PARAM_H
+
+#include "dronecan_driver.h"
+
+
+#define DRONECAN_PARAM_STRING_CAPACITY         (64U)
+#define DRONECAN_PARAM_MAX_CAPACITY            (64U)
+
+/**
+ * @brife: 参数类型枚举 
+ */
+typedef enum
+{
+    DRONECAN_PARAM_TYPE_EMPTY,
+    DRONECAN_PARAM_TYPE_INT64,
+    DRONECAN_PARAM_TYPE_REAL,
+    DRONECAN_PARAM_TYPE_BOOLEAN,
+    DRONECAN_PARAM_TYPE_STRING
+} dronecan_param_type_t;
+
+/**
+ * @brife: 参数值定义 
+ */
+typedef union 
+{
+    int64_t integer;
+    float real;
+    bool boolean;
+    char string[DRONECAN_PARAM_STRING_CAPACITY];
+    /* data */
+}dronecan_param_value_t;
+
+
+/**
+ * @brife: 参数注册项 
+ */
+typedef struct
+{
+    const char *name;
+    dronecan_param_type_t type;
+    dronecan_param_value_t default_value;
+    dronecan_param_value_t min_value;
+    dronecan_param_value_t max_value;
+    dronecan_param_value_t value;
+} dronecan_param_entry_t;
+
+
+bool dronecan_param_register(dronecan_param_entry_t* param);
+uint8_t dronecan_get_current_param_num(void);
+void dronecan_param_init(void);
+
+
+#endif

@@ -1,0 +1,22 @@
+#ifndef __SOLLAR_SYSTEM_H
+#define __SOLLAR_SYSTEM_H
+
+
+#include <string.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "ti_msp_dl_config.h"
+
+
+#include "hal_sys.h"
+#include "hal_can.h"
+#include "super_loop.h"
+
+
+#define DEVICE_ID_ADDRESS  0x41C40004UL
+#define USERID_ID_ADDRESS  0x41C40008UL
+
+
+#endif
+

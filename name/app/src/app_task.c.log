@@ -1,0 +1,79 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-24 10:10:15
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-13 16:42:19
+ * @FilePath: \mspm0g3570_dronecan\app\src\app_task.c
+ * @Description: 
+ * 
+ */
+#include "app_task.h"
+#include "app_servo.h"
+
+
+
+
+/**********************************data**************************************/
+
+can_frame_t g_can_frame;
+
+
+/*********************************tasks**************************************/
+
+/* 周期性任务调度 */
+//TASK 1 run
+static inline void task_1_1ms_loop(void)
+{
+    
+    
+}
+
+//TASK 2 run
+static inline void task_2_5ms_loop(void)
+{
+    
+}
+
+//TASK 3 run
+static inline void task_3_10ms_loop(void)
+{
+
+}
+
+//TASK 4 run
+static inline void task_4_100ms_loop(void)
+{
+    dronecan_publish_actuator_status();
+}
+
+//TASK 5 run
+static inline void task_5_1sec_loop(void)
+{
+    droencan_task_1Hz();
+
+}
+/* 快速对周期不敏感的任务调度 */
+static inline void fast_task_loop(void)
+{
+    dronecan_push_pop_fast_loop();
+
+}
+/*********************************tasks**************************************/
+
+
+
+
+void app_all_init(void)
+{
+    app_servo_init();
+    
+    bare_schedule_init();
+    bare_schedule_fast_task(fast_task_loop);
+    bare_schedule_create_task(task_1_1ms_loop, 1, 0);
+    bare_schedule_create_task(task_2_5ms_loop, 5, 1);
+    bare_schedule_create_task(task_3_10ms_loop, 10, 6);
+    bare_schedule_create_task(task_4_100ms_loop, 100, 16);
+    bare_schedule_create_task(task_5_1sec_loop, 1000, 116);
+
+}
+

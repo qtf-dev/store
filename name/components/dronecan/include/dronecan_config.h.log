@@ -1,0 +1,12 @@
+#ifndef __DRONECAN_CONFIG_H
+#define __DRONECAN_CONFIG_H
+
+#define USE_DYNAMIC_NODE_ID
+#define USE_DEBUG                                                           /*enable DEBUG*/
+
+#define DRONECAN_DEFUALT_NODE_ID                1U                          /* 节点非动态分配时，默认ID 1 */
+
+#define DROENCAN_NODE_NAME                      "com.sollar.servo"          /*设置设备名称*/
+#define DRONECAN_DEBUG_SOURCE_NAME              "sollar_log"                /*设置debug source名称*/
+
+#endif

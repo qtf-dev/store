@@ -1,0 +1,47 @@
+#ifndef __DRONECAN_ACTUATOR_H
+#define __DRONECAN_ACTUATOR_H
+
+#include "dronecan_config.h"
+#include "dronecan_driver.h"
+
+#include "uavcan.equipment.actuator.ArrayCommand.h"
+#include "uavcan.equipment.actuator.Status.h"
+
+typedef void (*actuator_type_func) (float cmd);
+
+
+typedef struct
+{
+    actuator_type_func unitless_callback;   ///> 匹配无单位时动作
+    actuator_type_func postion_callback;    ///> 匹配位置类型时动作
+    actuator_type_func force_callback;      ///> 匹配力度类型时动作
+    actuator_type_func speed_callback;      ///> 匹配速度类型时动作
+    actuator_type_func pwm_callback;        ///> 匹配PWM类型时动作
+
+}actuator_callback_t;
+
+
+typedef struct
+{
+    uint8_t actuator_id;        ///> 执行器ID
+
+    float position;             ///> 位置量
+    float force;                ///> 力度量
+    float speed;                ///> 速度量
+
+    uint8_t power_rating_pct;  ///> 功率/负载百分比
+
+    uint8_t status_publish_Hz; ///> 状态发布频率
+
+    actuator_callback_t callback;
+    /* data */
+}dronecan_actuator_t;
+
+extern dronecan_actuator_t dronecan_actuator; ///> 外部接口
+
+void dronecan_actuator_init(void);
+void set_actuator_id(uint8_t actuator_id);
+uint8_t get_actuator_id(void);
+void publish_actuator_status(void);
+
+#endif

@@ -1,0 +1,274 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-22 14:44:25
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-07-24 14:15:24
+ * @FilePath: \mspm0g3570_dronecan\utils\ring_buffer\src\ring_buffer.c
+ * @Description: 
+ * 
+ */
+
+#include "ring_buffer.h"
+#include <string.h>
+
+
+uint32_t gStatistic_factor = 0UL;
+
+/**
+ * @brife:              获取 buffer某个索引下一个位置索引
+ * @param[in]  rb       ringbuffer操作指针   
+ * @param[in]  index    指定索引,一般是当前索引head or tail
+ * @return              返回下一个索引
+ */
+static inline uint16_t ring_buffer_next(const ring_buffer_t *rb, uint16_t index)
+{
+    return (uint16_t) ((index + 1U) % rb->capacity);
+}
+
+
+
+/**
+ * @brife:              获取元素内存地址，适用各种数据类型
+ * @param[in] rb        ringbuffer操作指针
+ * @param[in] index     指定索引,一般是当前索引head or tail
+ * @return              返回指定索引元素内存地址
+ */
+static inline uint8_t *ring_buffer_slot(const ring_buffer_t *rb, uint16_t index)
+{
+    return &rb->buffer[(size_t) index * (size_t) rb->element_size];
+}
+
+
+/**
+ * @brife:              统计当前缓冲区有多少个元素
+ * @param[in]  rb       ringbuffer操作指针
+ * @return              当前缓存区元素个数
+ */
+static inline uint16_t ring_buffer_count(const ring_buffer_t *rb)
+{
+    if((rb == NULL) || (rb->capacity == 0U))
+    {
+        return 0;
+    }
+    
+    if (rb->head < rb->tail)
+    {
+        return ((rb->capacity + rb->head) - rb->tail);
+    }
+
+    return (rb->head - rb->tail);
+}
+
+/**
+ * @brife:      防止编译器优化汇编顺序    
+ */
+static inline void ring_buffer_barrier(void)
+{
+    /* Prevent compiler reordering between data copy and head/tail update (ISR/main SPSC use-case). */
+    __asm volatile ("" ::: "memory");
+}
+
+
+/**
+ * @brife:                      初始化环形缓冲区
+ * 
+ * @param[in] rb                    ringbuffer操作指针    
+ * @param[in] buffer                指定缓存数组
+ * @param[in] capacity              缓冲容量大小
+ * @param[in] element_size          缓冲元素大小 /byte 
+ * 
+ */
+void ring_buffer_init(ring_buffer_t *rb, void *buffer, uint16_t capacity, uint16_t element_size)
+{
+    if ((rb == NULL) || (buffer == NULL) || (capacity == 0U) || (element_size == 0U))
+    {
+        return;
+    }
+
+    rb->buffer = (uint8_t *) buffer;
+    rb->capacity = capacity;
+    rb->element_size = element_size;
+    rb->head = 0U;
+    rb->tail = 0U;
+
+    rb->occ_rate = 0U;
+    rb->peak_occ_rate = 0U;
+    rb->overflow = false;
+
+    gStatistic_factor = RB_FACTOR / (capacity-1);
+}
+
+/**
+ * @brife:                  将要缓存的单个元素推入缓冲区
+ * @param[in] rb            ringbuffer操作指针 
+ * @param[in] element       要缓存的元素指针
+ * @return                  bool : true-成功, false-失败
+ */
+bool ring_buffer_push(ring_buffer_t *rb, const void *element)
+{
+    uint16_t next;
+
+    if ((rb == NULL) || (element == NULL) || (rb->buffer == NULL) || (rb->capacity == 0U) || (rb->element_size == 0U))
+    {
+        return false;
+    }
+
+    /* 进入临界保护 */
+    RING_BUFFER_ENTER_CRITICAL();
+    next = ring_buffer_next(rb, rb->head);
+
+    /* 判断缓冲区是否满了 */
+    if (next == rb->tail)
+    {
+        rb->overflow = true;
+        RING_BUFFER_EXIT_CRITICAL();
+        return false;
+    }
+
+    memcpy(ring_buffer_slot(rb, rb->head), element, rb->element_size);
+    
+    /* 防止编译器优化顺序 */
+    ring_buffer_barrier();
+    rb->head = next;
+     /* 退出临界保护 */
+    RING_BUFFER_EXIT_CRITICAL();
+
+    return true;
+}
+
+/**
+ * @brife:                  将要缓存的单个元素推入缓冲区，支持覆盖
+ * @param[in] rb            ringbuffer操作指针 
+ * @param[in] element       要缓存的元素指针
+ * @return                  bool : true-成功, false-失败
+ */
+bool ring_buffer_push_overwrite(ring_buffer_t *rb, const void *element)
+{
+    uint16_t next;
+
+    if ((rb == NULL) || (element == NULL) || (rb->buffer == NULL) || (rb->capacity == 0U) || (rb->element_size == 0U))
+    {
+        return false;
+    }
+
+    RING_BUFFER_ENTER_CRITICAL();
+    next = ring_buffer_next(rb, rb->head);
+    if (next == rb->tail)
+    {
+        rb->overflow = true;
+        rb->tail = ring_buffer_next(rb, rb->tail);
+    }
+
+    memcpy(ring_buffer_slot(rb, rb->head), element, rb->element_size);
+    ring_buffer_barrier();
+    rb->head = next;
+    RING_BUFFER_EXIT_CRITICAL();
+    return true;
+}
+
+/**
+ * @brife:                      将要缓存的单个元素从缓冲区取出
+ * @param[in] rb                ringbuffer操作指针 
+ * @param[out] out_element      要取出存入的元素地址
+ * @return                      bool : true-成功, false-失败
+ */
+bool ring_buffer_pop(ring_buffer_t *rb, void *out_element)
+{
+    uint16_t tail;
+
+    if ((rb == NULL) || (out_element == NULL) || (rb->buffer == NULL) || (rb->capacity == 0U) || (rb->element_size == 0U))
+    {
+        return false;
+    }
+
+    RING_BUFFER_ENTER_CRITICAL();
+    if (rb->tail == rb->head)
+    {
+        RING_BUFFER_EXIT_CRITICAL();
+        return false;
+    }
+
+    tail = rb->tail;
+    memcpy(out_element, ring_buffer_slot(rb, tail), rb->element_size);
+    ring_buffer_barrier();
+    rb->tail = ring_buffer_next(rb, tail);
+    RING_BUFFER_EXIT_CRITICAL();
+    return true;
+}
+
+/**
+ * @brife:              判断缓冲区是否空的
+ * @param[in] rb        ringbuffer操作指针 
+ * @return              bool : true-空, false-非空
+ */
+bool ring_buffer_is_empty(const ring_buffer_t *rb)
+{
+    if (rb == NULL)
+    {
+        return true;
+    }
+    return rb->head == rb->tail;
+}
+
+/**
+ * @brife:              判断缓冲区是否满的
+ * @param[in] rb        ringbuffer操作指针 
+ * @return              bool : true-满, false-未满
+ */
+bool ring_buffer_is_full(const ring_buffer_t *rb)
+{
+    if ((rb == NULL) || (rb->capacity == 0U))
+    {
+        return false;
+    }
+    return ring_buffer_next(rb, rb->head) == rb->tail;
+}
+
+/**
+ * @brife:              判断缓冲区是否溢出
+ * @param[in] rb        ringbuffer操作指针 
+ * @return              bool : true-溢出, false-未溢出
+ */
+bool ring_buffer_overflowed(const ring_buffer_t *rb)
+{
+    if (rb == NULL)
+    {
+        return false;
+    }
+    return rb->overflow;
+}
+
+/**
+ * @brife:              清除溢出标志
+ * @param[in] rb        ringbuffer操作指针 
+ */
+void ring_buffer_clear_overflow(ring_buffer_t *rb)
+{
+    if (rb == NULL)
+    {
+        return;
+    }
+    rb->overflow = false;
+}
+
+void ring_buffer_calc_statictis(ring_buffer_t *rb)
+{
+    if ((rb == NULL) || (rb->capacity <= 1))
+    {
+        return;
+    }
+
+    static uint16_t element_peak_cnt = 0;
+    uint16_t element_count = ring_buffer_count(rb);
+
+    rb->occ_rate = (uint8_t)((element_count * gStatistic_factor) >> 16);
+
+    if(element_count > element_peak_cnt)
+    {
+        element_peak_cnt = element_count;
+        rb->peak_occ_rate = (uint8_t)((element_count * gStatistic_factor) >> 16);
+    }
+
+}
+
+

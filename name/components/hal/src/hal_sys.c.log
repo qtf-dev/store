@@ -1,0 +1,78 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-23 18:29:14
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-14 11:30:37
+ * @FilePath: \mspm0g3570_dronecan\components\hal\src\hal_sys.c
+ * @Description: 
+ * 
+ */
+#include "ti_msp_dl_config.h"
+#include "hal_sys.h"
+
+
+static volatile uint32_t timer_overflow_cnt = 0;
+
+void TIMER_0_INST_IRQHandler(void)
+{
+    switch (DL_TimerG_getPendingInterrupt(TIMER_0_INST))
+    {
+        case DL_TIMERG_IIDX_LOAD:
+
+            timer_overflow_cnt ++ ; ///>    71.58min中断一次
+            DL_GPIO_togglePins(GPIO_LEDS_PORT, GPIO_LEDS_USER_LED_1_PIN);
+            break;
+
+        default:
+            break;
+    }
+}
+
+
+void HAL_SYS_Time_Init(void)
+{
+    NVIC_EnableIRQ(TIMER_0_INST_INT_IRQN);
+
+}
+
+__SOLLAR_WEAK  uint64_t get_sys_time_us(void)
+{
+    uint32_t current_cnt;
+    uint32_t overflow_pending;
+    uint32_t overflow1, overflow2;
+
+    do
+    {
+        overflow1 = timer_overflow_cnt;
+        current_cnt = DL_TimerG_getTimerCount(TIMER_0_INST);
+        overflow_pending = DL_TimerG_getRawInterruptStatus(TIMER_0_INST, DL_TIMERG_IIDX_LOAD);
+        overflow2 = timer_overflow_cnt;
+        /* code */
+    } while (overflow1 !=  overflow2);
+
+    if(overflow_pending != 0U) ///> 防止溢出但ISR未来得及增加timer_overflow_cnt
+    {
+        overflow1++;
+    }
+    
+    return ((uint64_t)overflow1 << 32) | current_cnt;
+}
+
+
+__SOLLAR_WEAK  uint32_t get_sys_time_ms(void)
+{
+    
+    return (uint32_t)(get_sys_time_us()/1000ULL);
+
+}
+
+__SOLLAR_WEAK void delay_us(uint32_t us)
+{
+    _DELAY_CYCLES(us * US_CLK_COUNT);
+}
+
+__SOLLAR_WEAK void delay_ms(uint32_t ms)
+{
+    _DELAY_CYCLES(ms * US_CLK_COUNT);
+}
+

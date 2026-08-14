@@ -1,0 +1,387 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-27 12:01:45
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-14 09:19:54
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_node.c
+ * @Description: 
+ * 
+ */
+/*
+ * @Author: qtf
+ * @Date: 2026-07-27 12:01:45
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-13 09:35:49
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_node.c
+ * @Description: 
+ * 
+ */
+
+#include "dronecan_node.h"
+#include "hal_sys.h"
+
+#include "uavcan.protocol.NodeStatus.h"
+#include "uavcan.protocol.RestartNode.h"
+#include "uavcan.protocol.GetNodeInfo.h"
+#include "uavcan.protocol.GetTransportStats.h"
+
+
+#ifdef USE_DYNAMIC_NODE_ID
+#include "uavcan.protocol.dynamic_node_id.Allocation.h"
+#endif
+
+
+/**
+ * @brief: 计算设备在线时间，依赖GET_DRONECAN_TIME_US
+ * 
+ */
+static inline void calc_uptime_sec(void)
+{
+    uint64_t diff_us = (GET_DRONECAN_TIME_US() - dronecan_node.node_time.started_at_us);
+    dronecan_node.node_time.uptime_sec = (uint32_t)(diff_us/1000000ULL);//( (diff_us * 549756ULL) >> 39); ///> Q-Format
+}
+
+/**
+ * @brief: 获取设备UID（这里是mcu内部ID和自定义组合），用于动态NODE_ID分配 
+ */
+static void get_node_unique_id(void)
+{
+    uint8_t* unique_id = dronecan_node.node_unique_id;
+
+    memcpy(unique_id, (const void*)DEVICE_ID_ADDRESS, 4);
+    memcpy(unique_id+4, (const void*)USERID_ID_ADDRESS, 4);
+    memset(unique_id+8, 0x67U, 12);
+    
+}
+
+/**
+ * @brief: 使用动态NODE_ID分配 
+ */
+#ifdef USE_DYNAMIC_NODE_ID
+
+/**
+ * @brief: 设备主动以广播匿名消息发送请求，推荐1000-600ms随机发送，以防设备较多dna失败
+ * @param[in] preferred_node_id 设置偏好NODE_ID 0-127，0是匿名节点，注意，设置此值并不会分配到此id，具体参考官网机制
+ */
+void dronecan_send_dna_broadcast_request(uint8_t preferred_node_id)
+{
+    if(g_dronecan_driver.canard.node_id != 0)
+    {
+        return;
+    }
+    struct uavcan_protocol_dynamic_node_id_Allocation dna_broardcast_request;
+
+    uint8_t allocation_request[UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_MAX_SIZE];
+    static uint8_t allocation_transfer_id = 0;
+    
+    dna_broardcast_request.node_id = preferred_node_id;  
+    dna_broardcast_request.first_part_of_unique_id = true; 
+    dna_broardcast_request.unique_id.len = UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_MAX_LENGTH_OF_UNIQUE_ID_IN_REQUEST;
+    memcpy(dna_broardcast_request.unique_id.data, dronecan_node.node_unique_id, dna_broardcast_request.unique_id.len);
+
+    uint16_t resquest_len = (uint16_t)uavcan_protocol_dynamic_node_id_Allocation_encode(&dna_broardcast_request, allocation_request);
+
+    dronecan_broadcast(
+        UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_SIGNATURE,
+        UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID,
+        &allocation_transfer_id,
+        allocation_request,
+        resquest_len,
+        CANARD_TRANSFER_PRIORITY_LOW
+    );
+    
+}
+
+/**
+ * @brief: 设备接收到上位机（分配者）返回的请求后主动以广播匿名消息方式发送响应
+ * @param[in] transfer 接收数据，用于回调
+ * 
+ */
+static inline void get_dna_broadcast_response_handle(const CanardRxTransfer *transfer)
+{
+    // 过滤掉其他匿名节点互相发出的请求
+    if(transfer->source_node_id == 0)
+    {
+        return;
+    }
+
+    struct uavcan_protocol_dynamic_node_id_Allocation response;
+    bool result = uavcan_protocol_dynamic_node_id_Allocation_decode(transfer, &response);
+    if(result == true || response.unique_id.len > 16)
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+        return;
+    }
+
+    uint8_t received_len = response.unique_id.len;
+
+    // 将飞控发回的 UID 与本机 UID 的前 received_len 个字节进行比对，一次最多6 byte
+    int8_t cmp = memcmp(response.unique_id.data, dronecan_node.node_unique_id, received_len);
+    if(cmp != 0)
+    {
+        return; // UID 不匹配，直接丢弃
+    }
+
+    if(response.node_id == UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ANY_NODE_ID) 
+    {
+        // 中途阶段：前 received_len 个字节吻合的设备，发送下一段
+        if(received_len < 16)
+        {
+            // 计算剩下的字节，单次最多发 6 个
+            uint8_t remaining = 16 - received_len;
+            uint8_t chunk_len = (remaining > 6) ? 6 : remaining;
+
+            // 构造下一段请求
+            struct uavcan_protocol_dynamic_node_id_Allocation next_req;
+            next_req.node_id = g_dronecan_driver.canard.node_id; 
+            next_req.first_part_of_unique_id = (received_len == 0); // 不是第一段
+            next_req.unique_id.len = chunk_len;
+            
+            // 从上次匹配的末尾位置开始，拷入下一段数据
+            memcpy(next_req.unique_id.data, &dronecan_node.node_unique_id[received_len], chunk_len);
+
+            uint8_t req_buf[UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_MAX_SIZE];
+            uint16_t req_len = (uint16_t)uavcan_protocol_dynamic_node_id_Allocation_encode(&next_req, req_buf);
+
+            // 立刻广播
+            static uint8_t allocation_transfer_id = 0;
+            dronecan_broadcast(
+                UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_SIGNATURE,
+                UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID,
+                &allocation_transfer_id, // 静态变量自增
+                req_buf,
+                req_len,
+                CANARD_TRANSFER_PRIORITY_LOW
+            );
+        }
+    }
+    else
+    {
+        // 最终阶段分配完毕，且 node_id != 0
+        if(received_len == 16)
+        {
+            // 拿到合法的 Node ID
+            set_local_node_id(response.node_id);
+        }
+    }
+}
+
+#endif
+
+
+/**
+ * @brief 生成 GetNodeInfo 服务响应。
+ *
+ * @param buffer 编码输出缓冲区。
+ * @param buffer_size 缓冲区大小。
+ * @param now_us 当前系统时间，单位微秒。
+ *
+ * @return 编码后的响应长度。
+ */
+static inline uint16_t dronecan_build_get_node_info_response(uint8_t *buffer, size_t buffer_size)
+{
+    struct uavcan_protocol_GetNodeInfoResponse response;
+    const char *node_name = DROENCAN_NODE_NAME;
+    size_t name_len = strlen(node_name);
+
+    (void) buffer_size;
+
+    memset(&response, 0, sizeof(response));
+
+    calc_uptime_sec(); 
+
+    response.status.uptime_sec = dronecan_node.node_time.uptime_sec;    ///> 节点在线时长
+    response.status.health = dronecan_get_node_health();      ///> 节点运行健康状态
+    response.status.mode = dronecan_get_node_mode();                    ///> 节点运行模式
+    response.status.sub_mode = 0U;                                      ///> 节点子模式，自定义，一般设置0
+    response.status.vendor_specific_status_code = dronecan_node.vendor_status_code; ///>  节点自定义状态码，可表示设备状态，比如过热用最高位1表示，16bit
+
+    response.software_version.major = 1U;   ///>    软件固件主版本号，自定义
+    response.software_version.minor = 0U;   ///>    软件固件次版本号，自定义
+
+    response.software_version.optional_field_flags = 0U; ///>   8 bit 掩码，只有第0和1位有效，初始化为0，置1表示以下两个数据有效
+                                                         ///>   bit0：UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_VCS_COMMIT
+                                                         ///>   bit1：UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_IMAGE_CRC   
+    response.software_version.vcs_commit = 0U;  ///>    版本提交哈希值，一般是git commit hash
+    response.software_version.image_crc = 0U; ///>  dronecan_get_software_image_crc(); 固件crc64校验和
+    response.software_version.optional_field_flags |= UAVCAN_PROTOCOL_SOFTWAREVERSION_OPTIONAL_FIELD_FLAG_IMAGE_CRC; ///> crc有效，vcs_commmit 无效
+
+    response.hardware_version.major = 1U;   ///>    硬件主版本号， 自定义
+    response.hardware_version.minor = 0U;   ///>    硬件次版本号， 自定义
+    memcpy(response.hardware_version.unique_id, dronecan_node.node_unique_id, 16U); ///>    设备UID， 16bit
+    response.hardware_version.certificate_of_authenticity.len = 0U; ///>    防伪证书，一般设置0
+
+    if (name_len > sizeof(response.name.data)) 
+    {
+        name_len = sizeof(response.name.data);
+    }
+    response.name.len = (uint8_t) name_len;
+
+    memcpy(response.name.data, node_name, name_len);
+
+    return (uint16_t) uavcan_protocol_GetNodeInfoResponse_encode(&response, buffer);
+}
+
+
+/**
+ * @brief: 收到getNodeInfo请求后回复响应
+ * @param[in] transfer 接收数据，用于回调
+ *  
+ */
+static inline void get_node_info_resquest_handle(const CanardRxTransfer *transfer)
+{
+    uint8_t response_buffer[UAVCAN_PROTOCOL_GETNODEINFO_RESPONSE_MAX_SIZE];
+
+    uint16_t response_len = dronecan_build_get_node_info_response(response_buffer, sizeof(response_buffer));
+
+    dronecan_send_respond(transfer,
+            UAVCAN_PROTOCOL_GETNODEINFO_RESPONSE_SIGNATURE,
+            UAVCAN_PROTOCOL_GETNODEINFO_RESPONSE_ID,
+            response_buffer,
+            response_len);
+}
+
+void dronecan_node_init(uint8_t node_id)
+{
+#ifdef USE_DYNAMIC_NODE_ID
+    set_local_node_id(CANARD_BROADCAST_NODE_ID);
+#else
+    set_local_node_id(node_id);
+#endif
+    dronecan_set_node_mode(UAVCAN_PROTOCOL_NODESTATUS_MODE_OPERATIONAL);
+    get_node_unique_id();
+    NODE_REQUEST_ADD(UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_ID, UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_SIGNATURE, get_node_info_resquest_handle);
+#ifdef USE_DYNAMIC_NODE_ID
+    NODE_BROADCAST_ADD(UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_ID,UAVCAN_PROTOCOL_DYNAMIC_NODE_ID_ALLOCATION_SIGNATURE,get_dna_broadcast_response_handle);
+#endif
+//    NODE_REQUEST_ADD(UAVCAN_PROTOCOL_GETTRANSPORTSTATS_REQUEST_ID, UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_SIGNATURE, NULL);
+//    NODE_REQUEST_ADD(UAVCAN_PROTOCOL_RESTARTNODE_REQUEST_ID, UAVCAN_PROTOCOL_GETNODEINFO_REQUEST_SIGNATURE, NULL);
+
+    dronecan_set_node_health(UAVCAN_PROTOCOL_NODESTATUS_HEALTH_OK);
+    dronecan_node.node_time.started_at_us = GET_DRONECAN_TIME_US();
+
+}
+
+
+void set_local_node_id(uint8_t node_id)
+{
+    canardSetLocalNodeID(&g_dronecan_driver.canard, node_id);
+
+}
+
+
+/**
+ * @brief 设定当前节点工作模式
+ *
+ * @param[in] node_mode 节点工作模式one of follow
+ *                      UAVCAN_PROTOCOL_NODESTATUS_MODE_OPERATIONAL 0
+ *                      UAVCAN_PROTOCOL_NODESTATUS_MODE_INITIALIZATION 1
+ *                      UAVCAN_PROTOCOL_NODESTATUS_MODE_MAINTENANCE 2
+ *                      UAVCAN_PROTOCOL_NODESTATUS_MODE_SOFTWARE_UPDATE 3
+ *                      UAVCAN_PROTOCOL_NODESTATUS_MODE_OFFLINE 7
+
+ * @return bool: true - 成功，false - 失败
+ */
+bool dronecan_set_node_mode(uint8_t node_mode)
+{
+    if(!( (node_mode == UAVCAN_PROTOCOL_NODESTATUS_MODE_OPERATIONAL)    ||
+        (node_mode == UAVCAN_PROTOCOL_NODESTATUS_MODE_INITIALIZATION)   ||
+        (node_mode == UAVCAN_PROTOCOL_NODESTATUS_MODE_MAINTENANCE)      ||
+        (node_mode == UAVCAN_PROTOCOL_NODESTATUS_MODE_SOFTWARE_UPDATE)  ||
+        (node_mode == UAVCAN_PROTOCOL_NODESTATUS_MODE_OFFLINE) ))
+    {
+        return false;
+    }
+
+    dronecan_node.node_status.node_mode = node_mode;
+    return true;
+}
+
+
+/**
+ * @brief 获取当前节点工作模式。
+ *
+ * @return 返回 UAVCAN 标准节点模式值。
+ */
+uint8_t dronecan_get_node_mode(void)
+{
+    return dronecan_node.node_status.node_mode;
+}
+
+
+/**
+ * @brief 设定当前节点健康状态
+ *
+ * @param[in] node_health 节点健康状态one of follow                     
+ *                          UAVCAN_PROTOCOL_NODESTATUS_HEALTH_OK 0
+ *                          UAVCAN_PROTOCOL_NODESTATUS_HEALTH_WARNING 1
+ *                          UAVCAN_PROTOCOL_NODESTATUS_HEALTH_ERROR 2
+ *                          UAVCAN_PROTOCOL_NODESTATUS_HEALTH_CRITICAL 3
+
+ * @return bool: true - 成功，false - 失败
+ */
+bool dronecan_set_node_health(uint8_t node_health)
+{
+    if(!((node_health == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_OK)      ||
+        (node_health == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_WARNING)  ||
+        (node_health == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_ERROR)    ||
+        (node_health == UAVCAN_PROTOCOL_NODESTATUS_HEALTH_CRITICAL)))
+    {
+        return false;
+    }
+
+    dronecan_node.node_status.node_health = node_health;
+    return true;
+}
+
+
+/**
+ * @brief 获取当前节点工作模式。
+ *
+ * @return 返回 UAVCAN 标准节点模式值。
+ */
+uint8_t dronecan_get_node_health(void)
+{
+    return dronecan_node.node_status.node_health;
+}
+
+
+
+/**
+ * @brief 周期发布NodeStatus。
+ *
+ */
+void dronecan_publish_node_status(void)
+{
+    struct uavcan_protocol_NodeStatus status_msg;
+    uint8_t buffer[UAVCAN_PROTOCOL_NODESTATUS_MAX_SIZE];
+    uint16_t payload_len;
+
+    if (g_dronecan_driver.canard.node_id == CANARD_BROADCAST_NODE_ID)
+    {
+        return;
+    }
+
+    memset(&status_msg, 0, sizeof(status_msg));
+    calc_uptime_sec();
+    
+    status_msg.uptime_sec = dronecan_node.node_time.uptime_sec;
+    status_msg.health = dronecan_get_node_health();
+    status_msg.mode = dronecan_get_node_mode();
+    status_msg.sub_mode = 0U;
+    status_msg.vendor_specific_status_code = dronecan_node.vendor_status_code;
+
+    payload_len = (uint16_t)uavcan_protocol_NodeStatus_encode(&status_msg, buffer);
+
+    dronecan_broadcast(UAVCAN_PROTOCOL_NODESTATUS_SIGNATURE,
+        UAVCAN_PROTOCOL_NODESTATUS_ID,
+        &dronecan_node.node_tid,
+        buffer,
+        payload_len,
+        CANARD_TRANSFER_PRIORITY_LOW);
+}
+
+
+
+
+

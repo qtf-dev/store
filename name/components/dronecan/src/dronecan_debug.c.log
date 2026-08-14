@@ -1,0 +1,105 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-08-07 18:06:24
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-11 18:22:09
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_debug.c
+ * @Description:  DroneCAN 调试日志与 plotter 发布实现。
+ * 
+ */
+
+#include "dronecan_debug.h"
+
+#ifdef USE_DEBUG
+
+
+
+#include <string.h>
+
+// #include "uavcan.equipment.esc.Status.h"
+#include "uavcan.protocol.debug.KeyValue.h"
+#include "uavcan.protocol.debug.LogLevel.h"
+#include "uavcan.protocol.debug.LogMessage.h"
+
+
+/**
+ * @brief: 广播debug消息
+ * @param[in] level debug等级
+ * @param[in] text debug 输出内容
+ *
+ */
+void dronecan_broadcast_debug_text(uint8_t level, const char *text)
+{
+
+    struct uavcan_protocol_debug_LogMessage msg;
+    uint8_t buffer[UAVCAN_PROTOCOL_DEBUG_LOGMESSAGE_MAX_SIZE];
+    size_t source_len;
+    size_t text_len;
+    uint16_t buffer_len;
+
+    static uint8_t debug_transfer_id = 0;
+
+    if (text == NULL) 
+    {
+        return;
+    }
+
+    memset(&msg, 0, sizeof(msg));
+    msg.level.value = level;
+
+    source_len = strlen(DRONECAN_DEBUG_SOURCE_NAME);
+    if (source_len > sizeof(msg.source.data)) 
+    {
+        source_len = sizeof(msg.source.data);
+    }
+    msg.source.len = (uint8_t) source_len;
+    memcpy(msg.source.data, DRONECAN_DEBUG_SOURCE_NAME, source_len);
+
+    text_len = strlen(text);
+    if (text_len > sizeof(msg.text.data)) 
+    {
+        text_len = sizeof(msg.text.data);
+    }
+    msg.text.len = (uint8_t) text_len;
+    memcpy(msg.text.data, text, text_len);
+
+    buffer_len = (uint16_t) uavcan_protocol_debug_LogMessage_encode(&msg, buffer);
+
+    dronecan_broadcast(
+        UAVCAN_PROTOCOL_DEBUG_LOGMESSAGE_SIGNATURE,
+        UAVCAN_PROTOCOL_DEBUG_LOGMESSAGE_ID,
+        &debug_transfer_id,
+        buffer,
+        buffer_len,
+        CANARD_TRANSFER_PRIORITY_LOW
+    );
+}
+
+// bool dronecan_debug_publish_esc_status(float voltage, float current, float temperature, int32_t rpm)
+// {
+//     struct uavcan_equipment_esc_Status msg;
+//     uint8_t payload[UAVCAN_EQUIPMENT_ESC_STATUS_MAX_SIZE];
+//     uint16_t payload_len;
+
+//     if (!s_dronecan_debug.initialized) {
+//         return false;
+//     }
+
+//     memset(&msg, 0, sizeof(msg));
+//     msg.error_count = 0U;
+//     msg.voltage = voltage;
+//     msg.current = current;
+//     msg.temperature = temperature;
+//     msg.rpm = rpm;
+//     msg.power_rating_pct = 0U;
+//     msg.esc_index = 0U;
+
+//     payload_len = (uint16_t) uavcan_equipment_esc_Status_encode(&msg, payload);
+//     return dronecan_debug_broadcast(UAVCAN_EQUIPMENT_ESC_STATUS_SIGNATURE,
+//         UAVCAN_EQUIPMENT_ESC_STATUS_ID,
+//         &s_dronecan_debug.esc_status_transfer_id,
+//         payload,
+//         payload_len);
+// }
+
+#endif

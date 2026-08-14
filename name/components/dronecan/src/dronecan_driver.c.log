@@ -1,0 +1,328 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-24 16:42:06
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-14 14:08:56
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_driver.c
+ * @Description: 
+ * 
+ */
+#include "dronecan_driver.h"
+#include "sollar_def.h"
+#include "hal_can.h"
+#include "hal_sys.h"
+
+
+
+#include "uavcan.protocol.HardwareVersion.h"
+
+
+dronecan_driver_t    g_dronecan_driver;
+uint8_t memory_pool[MAX_MEM_POOL_SIZE];
+
+static dronecan_msg_registry_t dronecan_rx_msg_registry[MAX_DRONECAN_MSG_NUM];
+static uint8_t g_registry_count = 0; 
+
+
+
+/**
+ * @brief 处理一帧已完整重组的 DroneCAN 传输。
+ *
+ * @param[in] ins libcanard 实例。
+ * @param[in] transfer 接收到的完整传输对象。
+ */
+static void dronecan_on_transfer_reception(CanardInstance *ins, CanardRxTransfer *transfer)
+{
+   
+    // 遍历注册表，找到匹配的回调函数并执行
+    for (uint8_t i = 0; i < g_registry_count; i++) 
+    {
+        if (dronecan_rx_msg_registry[i].msg_id == transfer->data_type_id && 
+            dronecan_rx_msg_registry[i].transfer_type == transfer->transfer_type) 
+        {
+            if (dronecan_rx_msg_registry[i].handler != NULL) 
+            {
+                dronecan_rx_msg_registry[i].handler(transfer); 
+            }
+            
+            return; // 处理完毕，退出
+        }
+    }
+}
+
+/**
+ * @brief 判断某类传输是否应由本节点接收。
+ *
+ * @param[in] ins libcanard 实例。
+ * @param[out] out_data_type_signature 输出签名。
+ * @param[in] data_type_id 数据类型 ID。
+ * @param[in] transfer_type 传输类型。
+ * @param[in] source_node_id 源节点 ID。
+ *
+ * @return 需要接收返回 true，否则返回 false。
+ */
+static bool dronecan_should_accept_transfer(const CanardInstance *ins, uint64_t *out_data_type_signature,
+    uint16_t data_type_id, CanardTransferType transfer_type, uint8_t source_node_id)
+{
+    (void) ins;
+    (void) source_node_id;
+
+    // 遍历注册表，查找匹配项
+    for (uint8_t i = 0; i < g_registry_count; i++) 
+    {
+        if (dronecan_rx_msg_registry[i].msg_id == data_type_id && dronecan_rx_msg_registry[i].transfer_type == transfer_type) 
+        {
+            // 找到匹配项，赋值签名
+            if (out_data_type_signature != NULL) 
+            {
+                *out_data_type_signature = dronecan_rx_msg_registry[i].signature;
+            }
+            return true; 
+        }
+    }
+
+    return false;
+}
+
+
+
+void dronecan_driver_init(void)
+{
+    memset(&g_dronecan_driver, 0, sizeof(g_dronecan_driver));
+
+    canardInit(&g_dronecan_driver.canard,
+        memory_pool,
+        MAX_MEM_POOL_SIZE,
+        dronecan_on_transfer_reception,
+        dronecan_should_accept_transfer,
+        NULL);
+}
+
+/**
+ * @brief  上层应用注册 DroneCAN 响应消息接收回调的 API
+ * @param  transfer_type 传输类型 (Broadcast, Request, Response)
+ * @param  msg_id        消息 ID
+ * @param  signature     消息签名 (用于 should_accept_transfer 验证)
+ * @param  handler       业务处理回调函数
+ * @return true: 注册成功 / false: 注册表已满或重复注册
+ */
+bool dronecan_register_rx(CanardTransferType transfer_type, uint16_t msg_id, uint64_t signature, dronecan_rx_callback_t handler)
+{
+    
+    if (g_registry_count >= MAX_DRONECAN_MSG_NUM)
+    {
+        return false; // 注册表已满
+    }
+
+    for (uint8_t i = 0; i < g_registry_count; i++) 
+    {
+        if ((dronecan_rx_msg_registry[i].msg_id == msg_id) && (dronecan_rx_msg_registry[i].transfer_type == transfer_type)) 
+        {
+            // 已存在相同的注册项，更新 handler
+            dronecan_rx_msg_registry[i].handler = handler;
+            return true;
+        }
+    }
+
+    dronecan_rx_msg_registry[g_registry_count].transfer_type = transfer_type;
+    dronecan_rx_msg_registry[g_registry_count].msg_id = msg_id;
+    dronecan_rx_msg_registry[g_registry_count].signature = signature;
+    dronecan_rx_msg_registry[g_registry_count].handler = handler;
+    
+    g_registry_count++;
+    return true;
+}
+
+/**
+ * @brief: 统计注册消息数用于估计消息空间大小
+ * @return 注册消息数
+ */
+uint8_t droencan_get_msg_registry_count(void)
+{
+    return g_registry_count;
+}
+
+
+/**
+ * @brief 将底层 CAN 接收缓冲区中的帧喂给 libcanard
+ */
+void dronecan_rx_push_canard(void)
+{
+    can_frame_t rx_msg;
+
+    if(HAL_MCAN_Recive(&rx_msg) == HAL_OK)
+    {
+        CanardCANFrame frame;
+        int16_t rx_result;
+
+        if (rx_msg.id == 0U) 
+        {
+            return;
+        }
+        /* 初始化frame */
+        memset(&frame, 0, sizeof(CanardCANFrame));
+
+        frame.id = (rx_msg.id & CANARD_CAN_EXT_ID_MASK) | CANARD_CAN_FRAME_EFF;
+        frame.data_len = rx_msg.dlc > CANARD_CAN_FRAME_MAX_DATA_LEN ? CANARD_CAN_FRAME_MAX_DATA_LEN : rx_msg.dlc;
+        /* 从can_frame_t 转换到 CanardCANFrame  */
+        memcpy(frame.data, rx_msg.data, frame.data_len);
+
+        /* 接收统计 */
+        g_dronecan_driver.statistics.transport_can_frames_rx++;
+
+        /* 推入canard处理 */
+        rx_result = canardHandleRxFrame(&g_dronecan_driver.canard, &frame, get_sys_time_us());
+
+        DL_GPIO_togglePins(GPIO_LEDS_PORT, GPIO_LEDS_USER_LED_2_PIN);
+
+        if 
+        (   (rx_result < 0) &&
+            (rx_result != -CANARD_ERROR_RX_WRONG_ADDRESS) &&
+            (rx_result != -CANARD_ERROR_RX_NOT_WANTED)) 
+        {
+            g_dronecan_driver.statistics.transport_transfer_errors++;
+            g_dronecan_driver.statistics.transport_can_errors++;
+        }
+    }
+}
+
+
+/**
+ * @brief 将待发送队列中的报文推送到底层 CAN 驱动。
+ */
+void dronecan_tx_push_queue(void)
+{
+    
+    CanardCANFrame* frame = canardPeekTxQueue(&g_dronecan_driver.canard);
+    can_frame_t tx_msg;
+    if (frame == NULL) 
+    {
+        return;
+    }
+
+    tx_msg.id = frame->id;
+    tx_msg.dlc = frame->data_len;
+    memcpy(tx_msg.data, frame->data, tx_msg.dlc);
+
+    if (!(HAL_MCAN_Send(&tx_msg) == HAL_OK) )
+    {
+        g_dronecan_driver.statistics.transport_can_errors++;
+        return;
+    }
+
+    g_dronecan_driver.statistics.transport_can_frames_tx++;
+    /*next pop*/
+    canardPopTxQueue(&g_dronecan_driver.canard);
+}
+
+/**
+ * @brief 发送一帧 DroneCAN 广播传输。
+ *
+ * @param[in] signature 数据类型签名。
+ * @param[in] data_type_id 数据类型 ID。
+ * @param[in] transfer_id 传输 ID 指针。
+ * @param[in] payload 载荷数据。
+ * @param[in] payload_len 载荷长度。
+ * @param[in] priority 优先级。
+ *
+ * @return 发送入队成功返回 true，否则返回 false。
+ */
+bool dronecan_broadcast(uint64_t signature, uint16_t data_type_id, uint8_t *transfer_id,
+    const uint8_t *payload, uint16_t payload_len, uint8_t priority)
+{
+    const int16_t result = canardBroadcast(&g_dronecan_driver.canard,
+        signature,
+        data_type_id,
+        transfer_id,
+        priority,
+        payload,
+        payload_len);
+
+    if (result >= 0) 
+    {
+        g_dronecan_driver.statistics.transport_transfers_tx++;
+    } 
+    else 
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+    }
+
+    return result >= 0;
+}
+
+/**
+ * @brief 发送一帧 DroneCAN 服务响应。
+ *
+ * @param request 原始请求传输对象。
+ * @param signature 响应数据类型签名。
+ * @param data_type_id 响应数据类型 ID。
+ * @param payload 响应载荷。
+ * @param payload_len 响应长度。
+ *
+ * @return 发送入队成功返回 true，否则返回 false。
+ */
+bool dronecan_send_respond(const CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,
+    const uint8_t *payload, uint16_t payload_len)
+{
+    uint8_t response_tid = request->transfer_id ;
+
+    const int16_t result = canardRequestOrRespond(&g_dronecan_driver.canard,
+        request->source_node_id,
+        signature,
+        data_type_id,
+        &response_tid,
+        request->priority,
+        CanardResponse,
+        payload,
+        payload_len);
+
+    if (result >= 0) 
+    {
+        g_dronecan_driver.statistics.transport_transfers_tx++;
+    } 
+    else 
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+    }
+
+    return result >= 0;
+}
+
+/**
+ * @brief 发送一帧 DroneCAN 服务请求。
+ *
+ * @param request 原始请求传输对象。
+ * @param signature 响应数据类型签名。
+ * @param data_type_id 响应数据类型 ID。
+ * @param payload 响应载荷。
+ * @param payload_len 响应长度。
+ *
+ * @return 发送入队成功返回 true，否则返回 false。
+ */
+bool dronecan_send_request(const CanardRxTransfer *request, uint64_t signature, uint16_t data_type_id,
+    const uint8_t *payload, uint16_t payload_len)
+{
+    const int16_t result = canardRequestOrRespond(&g_dronecan_driver.canard,
+        request->source_node_id,
+        signature,
+        data_type_id,
+        (uint8_t *) &request->transfer_id,
+        request->priority,
+        CanardRequest,
+        payload,
+        payload_len);
+
+    if (result >= 0) 
+    {
+        g_dronecan_driver.statistics.transport_transfers_tx++;
+    } 
+    else 
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+    }
+
+    return result >= 0;
+}
+
+
+

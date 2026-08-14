@@ -1,0 +1,187 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-22 17:21:59
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-11 11:01:06
+ * @FilePath: \mspm0g3570_dronecan\components\hal\src\hal_can.c
+ * @Description: 
+ * 
+ */
+/*
+ * @Author: qtf
+ * @Date: 2026-07-22 17:21:59
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-07-24 12:01:00
+ * @FilePath: \mspm0g3570_dronecan\components\hal\src\hal_can.c
+ * @Description: 
+ * 
+ */
+#include "hal_can.h"
+
+
+
+volatile static uint32_t    gInterruptLine1Status; ///>全局mcan中断状态
+static can_frame_t          ringbuffer[CAN_RX_CAPACITY];    ///>mcan接收缓冲数组，can_frame_t类型，大小根据实际计算占用率而定，最低 2个元素的容量
+static DL_MCAN_RxFIFOStatus gRxFS;                  ///>RxFIFO状态
+static DL_MCAN_TxEventFIFOElement  gTxEventMsg;     ///>Txevent消息类型，高级用法
+static DL_MCAN_TxFIFOStatus        gTxFS;           ///>TxFIFO状态
+
+static DL_MCAN_TxBufElement        gTxMsg;          ///>Tx结构
+
+static DL_MCAN_RxBufElement        gRxMsg;          ///>Rx结构
+
+static can_frame_t                 gCanFrame;       ///>can帧
+
+ring_buffer_t        gMCANRb;                ///>定义循环缓冲数组，可防止fifo满出
+
+     
+
+/* ==================== MCAN 中断服务函数 ==================== */
+void MCAN0_INST_IRQHandler(void)
+{
+    /* 获取挂起的中断标志 */
+    switch(DL_MCAN_getPendingInterrupt(MCAN0_INST))
+    {
+        case DL_MCAN_IIDX_LINE1:
+        {
+            // 获取中断状态，|保持其他中断状态不变
+            gInterruptLine1Status |= DL_MCAN_getIntrStatus(MCAN0_INST);
+            //清除MCAN中断源标志
+            DL_MCAN_clearIntrStatus(MCAN0_INST, gInterruptLine1Status,
+                DL_MCAN_INTR_SRC_MCAN_LINE_1);
+            // 判断中断类型
+            if ((gInterruptLine1Status & MCAN_IR_RF0N_MASK) == MCAN_IR_RF0N_MASK)
+            {
+                gRxFS.num = DL_MCAN_RX_FIFO_NUM_0;
+                DL_MCAN_getRxFIFOStatus(MCAN0_INST, &gRxFS);
+                // 判断FIFO状态是否可以取出数据
+                if(gRxFS.fillLvl > 0)
+                {
+                    DL_MCAN_readMsgRam(MCAN0_INST, DL_MCAN_MEM_TYPE_FIFO, gRxFS.getIdx, gRxFS.num, &gRxMsg);
+                    DL_MCAN_writeRxFIFOAck(MCAN0_INST,gRxFS.num, gRxFS.getIdx);
+                    
+                    gCanFrame.id = gRxMsg.id;
+                    gCanFrame.dlc = gRxMsg.dlc;
+                    memcpy(gCanFrame.data, gRxMsg.data, gRxMsg.dlc);
+
+                    ring_buffer_push_overwrite(&gMCANRb, &gCanFrame); //压入缓冲区
+                    ring_buffer_calc_statictis(&gMCANRb);   // 计算缓冲区占用率
+                    
+                }
+                gInterruptLine1Status &= ~(MCAN_IR_RF0N_MASK);
+            }
+   
+        }break;
+          
+        default:
+            break;
+    }
+}
+
+/**
+ * @brife: 初始化抽象层 MCAN
+ * 
+ */
+void HAL_MCAN_Init(void)
+{
+    /* 开启 NVIC 中断响应 */
+    NVIC_EnableIRQ(MCAN0_INST_INT_IRQN);
+
+    ring_buffer_init(&gMCANRb, ringbuffer, CAN_RX_CAPACITY, sizeof(can_frame_t));
+
+    // 29 位扩展 ID
+    gTxMsg.xtd = 1;      // 1 = 29-bit 扩展 ID (Extended Frame)
+    gTxMsg.rtr = 0;      // 0 = 数据帧
+    gTxMsg.esi = 0;      // 0 = 错误状态指示复位
+    gTxMsg.dlc = 8;      // 数据长度 8 Bytes
+    gTxMsg.brs = 0;      // 不切换波特率
+    gTxMsg.fdf = 0;      // 0 = 经典 CAN 2.0 (DroneCAN 标准)
+    
+    /* 开启 TX Event 跟踪机制 */
+    gTxMsg.efc = 0;      // 1 = 产生发送事件回执 (Event FIFO Control)
+    gTxMsg.mm  = 0xAA;   // Message Marker: 自定义标记，用于匹配回执
+
+}
+
+HAL_Status_t HAL_MCAN_Send(can_frame_t* frame)
+{
+    DL_MCAN_TxBufElement send_msg = gTxMsg;
+
+    if(frame == NULL)
+    {
+        return HAL_FALSE;
+    }
+
+    send_msg.id = frame->id;
+    send_msg.dlc = frame->dlc;
+    memcpy(send_msg.data, frame->data, frame->dlc);
+
+    DL_MCAN_getTxFIFOQueStatus(MCAN0_INST, &gTxFS); //FIFO发送
+
+    if(gTxFS.fifoFull)
+    {
+        return HAL_FALSE;
+    }
+
+    /* Write Tx Message to the Message RAM. */
+    DL_MCAN_writeMsgRam(MCAN0_INST, DL_MCAN_MEM_TYPE_FIFO, gTxFS.putIdx, &send_msg);
+
+    /* Add request for transmission. */
+    DL_MCAN_TXBufAddReq(MCAN0_INST, gTxFS.putIdx);
+
+    return HAL_OK;
+}
+
+
+HAL_Status_t HAL_MCAN_Preemp_Send(can_frame_t* frame)
+{
+    DL_MCAN_TxBufElement send_msg = gTxMsg;
+    static uint8_t toggle = 0;
+
+    if(frame == NULL)
+    {
+        return HAL_FALSE;
+    }
+
+    send_msg.id = frame->id;
+    send_msg.dlc = frame->dlc;
+    memcpy(send_msg.data, frame->data, frame->dlc);
+
+    if(toggle%2 == 0)
+    {
+        /* Write Tx Message to the Message RAM. */
+        DL_MCAN_writeMsgRam(MCAN0_INST, DL_MCAN_MEM_TYPE_BUF, 0U, &send_msg);
+
+        /* Add request for transmission. */
+        DL_MCAN_TXBufAddReq(MCAN0_INST, 0U);
+        toggle++;
+    }
+    else
+    {
+        /* Write Tx Message to the Message RAM. */
+        DL_MCAN_writeMsgRam(MCAN0_INST, DL_MCAN_MEM_TYPE_BUF, 1U, &send_msg);
+
+        /* Add request for transmission. */
+        DL_MCAN_TXBufAddReq(MCAN0_INST, 1U);
+    }
+
+    
+
+    return HAL_OK;
+}
+
+HAL_Status_t HAL_MCAN_Recive(can_frame_t* frame)
+{
+    if(frame == NULL)
+    {
+        return HAL_FALSE;
+    }
+
+    if(ring_buffer_pop(&gMCANRb, frame)) // 取出数据
+    {
+        return HAL_OK;
+    }
+
+    return HAL_FALSE;
+}
+

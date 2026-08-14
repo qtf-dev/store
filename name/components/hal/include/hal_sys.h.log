@@ -1,0 +1,21 @@
+#ifndef __HAL_SYS_H
+#define __HAL_SYS_H
+
+#include "sollar_def.h"
+
+#define     US_CLK_COUNT     80U
+#define     MS_CLK_COUNT     80000U
+#define     _DELAY_CYCLES    delay_cycles
+
+
+void HAL_SYS_Time_Init(void);
+
+__SOLLAR_WEAK   uint64_t get_sys_time_us(void);
+__SOLLAR_WEAK   uint32_t get_sys_time_ms(void);
+__SOLLAR_WEAK   void     delay_us(uint32_t us);
+__SOLLAR_WEAK   void     delay_ms(uint32_t ms);
+
+
+
+#endif
+

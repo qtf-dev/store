@@ -1,0 +1,60 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-22 14:44:25
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-07-22 18:31:04
+ * @FilePath: \mspm0g3570_dronecan\components\utils\ring_buffer\include\ring_buffer.h
+ * @Description: 
+ * 
+ */
+#ifndef RING_BUFFER_H
+#define RING_BUFFER_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+/* ===============================
+ * 类型定义
+ * =============================== */
+
+#define RB_FACTOR (100UL * 65536UL)
+
+typedef struct ring_buffer
+{
+    uint8_t *buffer;        /* 数组 */
+    uint16_t capacity;      /* 元素个数(容量) */
+    uint16_t element_size;  /* 单个元素大小（字节） */
+    volatile uint16_t head; /* 头部 */
+    volatile uint16_t tail; /* 尾部 */
+
+    uint8_t occ_rate;       /* 缓冲区占用率，单位 % */
+    uint8_t peak_occ_rate;  /* 缓冲区最大占用率，单位 % */
+    bool overflow;          /* 溢出标志 */
+
+} ring_buffer_t;
+
+/* ===============================
+ * 临界区（可由平台重定义）
+ * =============================== */
+
+#ifndef RING_BUFFER_ENTER_CRITICAL
+#define RING_BUFFER_ENTER_CRITICAL() do { } while (0)
+#define RING_BUFFER_EXIT_CRITICAL()  do { } while (0)
+#endif
+
+/* ===============================
+ * 接口声明
+ * =============================== */
+
+void ring_buffer_init(ring_buffer_t *rb, void *buffer, uint16_t capacity, uint16_t element_size);
+bool ring_buffer_push(ring_buffer_t *rb, const void *element);
+bool ring_buffer_push_overwrite(ring_buffer_t *rb, const void *element);
+bool ring_buffer_pop(ring_buffer_t *rb, void *out_element);
+bool ring_buffer_is_empty(const ring_buffer_t *rb);
+bool ring_buffer_is_full(const ring_buffer_t *rb);
+bool ring_buffer_overflowed(const ring_buffer_t *rb);
+void ring_buffer_clear_overflow(ring_buffer_t *rb);
+void ring_buffer_calc_statictis(ring_buffer_t *rb);
+
+#endif /* RING_BUFFER_H */

@@ -1,0 +1,43 @@
+#ifndef __SUPER_LOOP_H
+#define __SUPER_LOOP_H
+
+#include "ti_msp_dl_config.h"
+#include "sollar_def.h"
+#include "hal_sys.h"
+
+
+
+
+#define GET_SYS_TIME_MS   get_sys_time_ms
+
+/**
+ * @brief 最大支持任务数，根据ram大小定量，实际看心情以及任务时间
+ */
+#define MAX_TASKS_NUM 8U 
+
+
+typedef void (*task_func_t)(void);
+
+/**
+ * @brief  任务实例
+ */
+typedef struct 
+{
+   uint32_t task_interval_ms;       ///>任务运行周期
+   uint64_t last_run_tick_ms;       ///>任务上次运行时刻
+   task_func_t task_function;       ///>任务函数
+
+   bool is_active;                  ///>任务是否激活
+   
+} _task_t;
+
+
+void bare_schedule_init(void);
+void bare_scheduler_run(void);
+bool bare_scheduler_set_task_state(task_func_t func, bool is_active);
+bool bare_schedule_create_task(task_func_t func, uint32_t interval_ms, uint32_t offset_ms);
+bool bare_schedule_fast_task(task_func_t func);
+
+
+
+#endif

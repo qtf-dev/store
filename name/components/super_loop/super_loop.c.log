@@ -1,0 +1,131 @@
+/*
+ * @Author: QTF
+ * @Date: 2026-07-09 09:42:33
+ * @LastEditTime: 2026-07-24 15:00:19
+ * @LastEditors: Please set LastEditors
+ * @Description: 
+ */
+
+#include "super_loop.h"
+
+/* ==================================static========================================= */
+static _task_t s_task_list[MAX_TASKS_NUM];
+static uint8_t s_task_count = 0;
+static task_func_t  FAST_TASK_ = NULL;
+/* ==================================static========================================= */
+
+
+/**
+ * @brief: 
+ * @return {*}
+ */
+void bare_schedule_init(void)
+{
+    memset(s_task_list, 0U, sizeof(s_task_list));
+    s_task_count = 0;
+}
+
+
+/**
+ * @brief: 
+ * @param {task_func_t} func
+ * @param {uint32_t} interval_ms
+ * @param {uint32_t} offset_ms
+ * @return {*}
+ */
+bool bare_schedule_create_task(task_func_t func, uint32_t interval_ms, uint32_t offset_ms)
+{
+    CHECK_RET_FALSE((func == NULL) || (s_task_count > MAX_TASKS_NUM) ||(interval_ms == 0U));
+
+    //防止重复添加
+    for(uint8_t i=0; i<s_task_count; i++)
+    {
+        CHECK_RET_FALSE(s_task_list[i].task_function == func);
+    }
+
+    uint32_t now_ms = GET_SYS_TIME_MS();
+
+    s_task_list[s_task_count].task_function = func;
+    s_task_list[s_task_count].task_interval_ms = interval_ms;
+    s_task_list[s_task_count].last_run_tick_ms = now_ms - interval_ms + offset_ms; //阻塞第一次运行保证错峰运行
+    s_task_list[s_task_count].is_active = true;    //激活
+
+    s_task_count++;    
+
+    return true;
+}
+
+bool bare_schedule_fast_task(task_func_t func)
+{
+   CHECK_RET_FALSE((func == NULL));
+   FAST_TASK_ = func;
+   return true;
+}
+
+/**
+ * @brief: 
+ * @param {task_func_t} func
+ * @param {bool} is_active
+ * @return {*}
+ */
+bool bare_scheduler_set_task_state(task_func_t func, bool is_active)
+{
+    _task_t* p_task_list = s_task_list;
+
+    for(uint8_t i=0; i<s_task_count; i++)
+    {
+        if(p_task_list->task_function == func)
+        {
+            p_task_list->is_active = is_active;
+
+            if(is_active)
+            {
+                p_task_list->last_run_tick_ms = GET_SYS_TIME_MS();
+            }
+            return true;
+        }
+
+        p_task_list++;
+    }
+
+    return false;
+}
+
+/**
+ * @brief: 
+ * @return {*}
+ */
+void bare_scheduler_run(void)
+{
+    /*此处用于调度快速对周期不敏感的任务*/
+    if(FAST_TASK_ != NULL)
+    {
+        FAST_TASK_();
+    }
+    /*此处用于调度快速对周期不敏感的任务*/
+    _task_t* p_task_list = s_task_list;
+
+    uint32_t now_ms = GET_SYS_TIME_MS();
+
+    for(uint8_t i=0; i<s_task_count; i++)
+    {
+        CHECK_NCONTINUE(p_task_list->is_active && (p_task_list->task_function != NULL));
+
+        if( (uint32_t)(now_ms - p_task_list->last_run_tick_ms) >= p_task_list->task_interval_ms)
+        {
+            p_task_list->last_run_tick_ms += p_task_list->task_interval_ms;
+            p_task_list->task_function(); ///<-----执行任务
+            
+            now_ms = GET_SYS_TIME_MS();
+
+            if( (uint32_t)(now_ms - p_task_list->last_run_tick_ms) >= p_task_list->task_interval_ms)
+            {
+                p_task_list->last_run_tick_ms = now_ms;
+            }
+        }
+
+        p_task_list++;
+    }
+}
+
+

@@ -1,0 +1,14 @@
+#ifndef __DRONECAN_DEBUG_H
+#define __DRONECAN_DEBUG_H
+
+
+#include "dronecan_driver.h"
+#include "dronecan_config.h"
+
+#ifdef USE_DEBUG
+
+    void dronecan_broadcast_debug_text(uint8_t level, const char *text);
+
+#endif
+
+#endif

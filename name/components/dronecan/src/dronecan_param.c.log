@@ -1,0 +1,538 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-07-31 11:04:26
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-11 17:21:09
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_param.c
+ * @Description: 
+ * 
+ */
+/*
+ * @Author: qtf
+ * @Date: 2026-07-31 11:04:26
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-03 16:20:38
+ * @FilePath: \mspm0g3570_dronecan\components\dronecan\src\dronecan_param.c
+ * @Description: 
+ * 
+ */
+#include "dronecan_param.h"
+
+#include "dronecan_node.h"
+#include "hal_sys.h"
+
+#include "uavcan.protocol.param.ExecuteOpcode.h"
+#include "uavcan.protocol.param.GetSet.h"
+#include "uavcan.protocol.param.NumericValue.h"
+#include "uavcan.protocol.param.Value.h"
+
+
+struct
+{
+    dronecan_param_entry_t* dronecan_params[DRONECAN_PARAM_MAX_CAPACITY];
+    volatile uint8_t param_num_statistics;
+    /* data */
+}g_dronecan_param;
+
+
+
+
+/**
+ * @brief: 设置参数值为空值，用于后续构建空响应
+ * @param[in] value 参数地址
+ * 
+ */
+static inline void dronecan_param_set_empty_value(struct uavcan_protocol_param_Value *value)
+{
+    memset(value, 0, sizeof(*value));
+    value->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY;
+}
+
+/**
+ * @brief: 设置数值型参数为空，用于后续构建空响应
+ * @param[in] value 参数地址
+ *  
+ */
+static inline void dronecan_param_set_empty_numeric(struct uavcan_protocol_param_NumericValue *value)
+{
+    memset(value, 0, sizeof(*value));
+    value->union_tag = UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_EMPTY;
+}
+
+
+/**
+ * @brief: 复制参数名字，辅助后续构建响应
+ * @param[out] response 输出响应数据其中参数名称
+ * @param[in] name 输入参数名称
+ */
+static inline void dronecan_param_copy_name(struct uavcan_protocol_param_GetSetResponse *response, const char *name)
+{
+    size_t len = strlen(name);
+
+    if (len > sizeof(response->name.data)) 
+    {
+        len = sizeof(response->name.data);
+    }
+
+    response->name.len = (uint8_t) len;
+    memcpy(response->name.data, name, len);
+}
+
+
+
+/**
+ * @brief: 设置参数数值
+ * @param[out] value 要设置发送的参数 
+ * @param[in] param  设备当前参数
+ * @param[in] raw_value 要设置的参数数值
+ *  
+ */
+static inline void dronecan_param_set_param_value(struct uavcan_protocol_param_Value *value, const dronecan_param_entry_t *param, 
+    const dronecan_param_value_t *raw_value)
+{
+    memset(value, 0, sizeof(*value));
+
+    if (param->type == DRONECAN_PARAM_TYPE_REAL) 
+    {
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_REAL_VALUE;
+        value->real_value = raw_value->real;
+    } 
+    else if (param->type == DRONECAN_PARAM_TYPE_BOOLEAN) 
+    {
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_BOOLEAN_VALUE;
+        value->boolean_value = raw_value->boolean ? 1U : 0U;
+    } 
+    else if (param->type == DRONECAN_PARAM_TYPE_STRING) 
+    {
+        size_t len = strlen(raw_value->string);
+
+        if (len > sizeof(value->string_value.data)) 
+        {
+            len = sizeof(value->string_value.data);
+        }
+
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE;
+        value->string_value.len = (uint8_t) len;
+        memcpy(value->string_value.data, raw_value->string, len);
+    } 
+    else 
+    {
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE;
+        value->integer_value = raw_value->integer;
+    }
+}
+
+/**
+ * @brief: 设置数值型参数数值
+ * @param[out] value 要设置发送的参数 
+ * @param[in] param  设备当前参数
+ * @param[in] raw_value 要设置的参数数值
+ *  
+ */
+static void dronecan_param_set_numeric_value(struct uavcan_protocol_param_NumericValue *value,
+    const dronecan_param_entry_t *param, const dronecan_param_value_t *raw_value)
+{
+    memset(value, 0, sizeof(*value));
+
+    if (param->type == DRONECAN_PARAM_TYPE_REAL) 
+    {
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_REAL_VALUE;
+        value->real_value = raw_value->real;
+    } 
+    else if ((param->type == DRONECAN_PARAM_TYPE_BOOLEAN) || (param->type == DRONECAN_PARAM_TYPE_STRING)) 
+    {
+        dronecan_param_set_empty_numeric(value);
+    } 
+    else 
+    {
+        value->union_tag = UAVCAN_PROTOCOL_PARAM_NUMERICVALUE_INTEGER_VALUE;
+        value->integer_value = raw_value->integer;
+    }
+}
+
+
+/**
+ * @brief: 构建空响应，上位机获取参数列表遍历参数索引超出已有参数范围时发送空响应停止遍历
+ * @param[out] response 要构建的响应
+ * 
+ */
+static void dronecan_param_build_empty_getset_response(struct uavcan_protocol_param_GetSetResponse *response)
+{
+    memset(response, 0, sizeof(*response));
+    dronecan_param_set_empty_value(&response->value);
+    dronecan_param_set_empty_value(&response->default_value);
+    dronecan_param_set_empty_numeric(&response->max_value);
+    dronecan_param_set_empty_numeric(&response->min_value);
+    response->name.len = 0U;
+}
+
+/**
+ * @brief: 构建参数响应，上位机请求读取参数，需要构建设备当前需要发送的参数
+ * @param[out] response 要构建的响应
+ * @param[in] param 选取设备参数
+ * @return 
+ */
+static void dronecan_param_build_getset_response(struct uavcan_protocol_param_GetSetResponse *response, const dronecan_param_entry_t *param)
+{
+    memset(response, 0, sizeof(*response));
+    dronecan_param_set_param_value(&response->value, param, &param->value);
+    dronecan_param_set_param_value(&response->default_value, param, &param->default_value);
+    dronecan_param_set_numeric_value(&response->max_value, param, &param->max_value);
+    dronecan_param_set_numeric_value(&response->min_value, param, &param->min_value);
+    dronecan_param_copy_name(response, param->name);
+}
+
+
+/**
+ * @brief: 索引方式寻找参数
+ * @param[in] index 输入索引
+ * @return 参数地址
+ */
+static dronecan_param_entry_t* dronecan_param_get_byindex(uint8_t index)
+{
+    if(index > g_dronecan_param.param_num_statistics)
+    {
+        return NULL;
+    }
+
+    return g_dronecan_param.dronecan_params[index];
+
+}
+
+/**
+ * @brief: 参数名称方式寻找参数
+ * @param[in] name  参数名称
+ * @param[in] name_len  参数名称长度
+ * @return 参数地址
+ */
+static dronecan_param_entry_t* dronecan_param_get_byname(const char* name, uint8_t name_len)
+{
+    if(name == NULL || name_len == 0)
+    {
+        return NULL;
+    }
+
+    for(uint8_t i=0; i<g_dronecan_param.param_num_statistics; i++)
+    {
+        const char* p_name = g_dronecan_param.dronecan_params[i]->name;
+        if((strlen(p_name) == name_len) && (strncmp(p_name, name, name_len) == 0))
+        {
+            return g_dronecan_param.dronecan_params[i];
+        }
+    }
+    return NULL;
+}
+
+/**
+ * @brief: 上位机请求寻找参数
+ * @param[in] request 上位机请求数据
+ * @return 参数地址
+ */
+static dronecan_param_entry_t *dronecan_param_find_by_request(const struct uavcan_protocol_param_GetSetRequest *request)
+{
+    
+    if (request->name.len > 0U) 
+    {
+
+
+        return dronecan_param_get_byname((const char*)request->name.data, request->name.len);
+    }
+
+    return dronecan_param_get_byindex(request->index);
+
+}
+
+
+
+/**
+ * @brief: 获取当前设备参数个数，可用于判断参数列表大小等
+ * @return：当前参数个数
+ */
+uint8_t dronecan_get_current_param_num(void)
+{
+    return g_dronecan_param.param_num_statistics;
+}
+
+
+/**
+ * @brief: 注册一个参数
+ * @param[in] param 需要注册的参数
+ * @return true-成功， false-注册失败
+ */
+bool dronecan_param_register(dronecan_param_entry_t* param)
+{
+    if(g_dronecan_param.param_num_statistics == DRONECAN_PARAM_MAX_CAPACITY)
+    {
+        return false;
+    }
+    for (uint8_t i = 0; i < g_dronecan_param.param_num_statistics; i++)
+    {
+        if(strcmp(g_dronecan_param.dronecan_params[i]->name, param->name) == 0)
+        {
+            return false;
+        }
+        /* code */
+    }
+    
+    g_dronecan_param.dronecan_params[g_dronecan_param.param_num_statistics] = param;
+
+    g_dronecan_param.param_num_statistics++;
+
+    return true;
+    
+}
+
+
+/**
+ * @brief: 提取参数数值
+ * @param[in] param 需要提取的参数
+ * @param[in] value 参数数值数据结构
+ * @param[out] out_value 提取出的数值
+ * @return 
+ */
+static bool dronecan_param_extract_value(const dronecan_param_entry_t *param,
+    const struct uavcan_protocol_param_Value *value, dronecan_param_value_t *out_value)
+{
+    dronecan_param_value_t raw_value;
+
+    memset(&raw_value, 0, sizeof(raw_value));
+
+    if (param->type == DRONECAN_PARAM_TYPE_REAL) 
+    {
+        if (value->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_REAL_VALUE) 
+        {
+            raw_value.real = value->real_value;
+        } 
+        else if (value->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE) 
+        {
+            raw_value.real = (float) value->integer_value;
+        } 
+        else 
+        {
+            return false;
+        }
+
+        if ((raw_value.real < param->min_value.real) ||
+            (raw_value.real > param->max_value.real)) 
+        {
+            return false;
+        }
+    } 
+    else if (param->type == DRONECAN_PARAM_TYPE_BOOLEAN) 
+    {
+        if (value->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_BOOLEAN_VALUE) 
+        {
+            raw_value.boolean = value->boolean_value != 0U;
+        } 
+        else if (value->union_tag == UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE)
+        {
+            raw_value.boolean = value->integer_value != 0;
+        } 
+        else 
+        {
+            return false;
+        }
+    }
+    else if (param->type == DRONECAN_PARAM_TYPE_STRING)
+    {
+        size_t len;
+
+        if (value->union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_STRING_VALUE)
+        {
+            return false;
+        }
+
+        len = value->string_value.len;
+        if (len >= DRONECAN_PARAM_STRING_CAPACITY)
+        {
+            len = DRONECAN_PARAM_STRING_CAPACITY - 1U;
+        }
+
+        memcpy(raw_value.string, value->string_value.data, len);
+        raw_value.string[len] = '\0';
+    }
+    else
+    {
+        if (value->union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_INTEGER_VALUE)
+        {
+            return false;
+        }
+        raw_value.integer = value->integer_value;
+
+        if ((raw_value.integer < param->min_value.integer) ||
+            (raw_value.integer > param->max_value.integer))
+        {
+            return false;
+        }
+    }
+
+    *out_value = raw_value;
+    return true;
+}
+
+static void dronecan_param_apply_request_value(dronecan_param_entry_t *param,
+    const struct uavcan_protocol_param_GetSetRequest *request)
+{
+    dronecan_param_value_t raw_value;
+
+    const bool has_new_value = (request->value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY);
+
+    if (!has_new_value) 
+    {
+        return;
+    }
+
+    if (dronecan_param_extract_value(param, &request->value, &raw_value)) 
+    {
+        param->value = raw_value;
+    } 
+    else
+    {
+
+    }
+}
+
+
+static void dronecan_param_handle_getset(const CanardRxTransfer *transfer)
+{
+    struct uavcan_protocol_param_GetSetRequest request;
+    struct uavcan_protocol_param_GetSetResponse response;
+    uint8_t buffer[UAVCAN_PROTOCOL_PARAM_GETSET_RESPONSE_MAX_SIZE];
+    dronecan_param_entry_t *param;
+    uint16_t response_len;
+
+    memset(&request, 0, sizeof(request));
+    if (uavcan_protocol_param_GetSetRequest_decode(transfer, &request)) 
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+        return;
+    }
+
+    param = dronecan_param_find_by_request(&request);
+    if (param == NULL) 
+    {
+        dronecan_param_build_empty_getset_response(&response);
+    } 
+    else 
+    {
+        const bool has_new_value = (request.value.union_tag != UAVCAN_PROTOCOL_PARAM_VALUE_EMPTY);
+
+        dronecan_param_apply_request_value(param, &request);
+        dronecan_param_build_getset_response(&response, param);
+    }
+
+    response_len = (uint16_t) uavcan_protocol_param_GetSetResponse_encode(&response, buffer);
+
+    dronecan_send_respond(transfer,
+        UAVCAN_PROTOCOL_PARAM_GETSET_RESPONSE_SIGNATURE,
+        UAVCAN_PROTOCOL_PARAM_GETSET_RESPONSE_ID,
+        buffer,
+        response_len);
+}
+
+static void dronecan_param_reset_defaults(void)
+{
+    const size_t count = g_dronecan_param.param_num_statistics;
+
+    for (size_t i = 0; i < count; i++) 
+    {
+        g_dronecan_param.dronecan_params[i]->value = g_dronecan_param.dronecan_params[i]->default_value;
+    }
+}
+
+static void dronecan_param_handle_execute_opcode(const CanardRxTransfer *transfer)
+{
+    struct uavcan_protocol_param_ExecuteOpcodeRequest request;
+    struct uavcan_protocol_param_ExecuteOpcodeResponse response;
+    uint8_t buffer[UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_MAX_SIZE];
+    uint16_t response_len;
+
+    memset(&request, 0, sizeof(request));
+    memset(&response, 0, sizeof(response));
+
+    if (uavcan_protocol_param_ExecuteOpcodeRequest_decode(transfer, &request)) 
+    {
+        g_dronecan_driver.statistics.transport_transfer_errors++;
+        return;
+    }
+
+    response.argument = request.argument;
+    response.ok = true;
+
+    if (request.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_ERASE) 
+    {
+        dronecan_param_reset_defaults();
+        // response.ok = dronecan_param_flash_erase();
+    } 
+    else if (request.opcode == UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_REQUEST_OPCODE_SAVE) 
+    {
+        // response.ok = dronecan_param_flash_save();
+    } 
+    else 
+    {
+        response.ok = false;
+    }
+
+    response_len = (uint16_t) uavcan_protocol_param_ExecuteOpcodeResponse_encode(&response, buffer);
+    dronecan_send_respond(transfer,
+        UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_SIGNATURE,
+        UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_ID,
+        buffer,
+        response_len);
+}
+
+
+/***************************初始化参数*************************************/
+//注意支持动态注册
+dronecan_param_entry_t param_int = 
+    {
+        .name = "test_int",
+        .type = DRONECAN_PARAM_TYPE_INT64,
+        .min_value.integer = -100,
+        .max_value.integer = 100,
+        .default_value.integer = 0,
+    };
+
+    dronecan_param_entry_t param_real = 
+    {
+        .name = "赵杭宇黑子露出鸡脚了",
+        .type = DRONECAN_PARAM_TYPE_REAL,
+        .min_value.real = -100.0f,
+        .max_value.real = 100.0f,
+        .default_value.real = 0.1f,
+    };
+
+    dronecan_param_entry_t param_boolean = 
+    {
+        .name = "test_bool",
+        .type = DRONECAN_PARAM_TYPE_BOOLEAN,
+        .default_value.boolean = 10,
+    };
+
+   dronecan_param_entry_t param_string =
+    {
+        .name = "test_string",
+        .type = DRONECAN_PARAM_TYPE_STRING,
+        .default_value.string =" 0.0f",
+    };
+
+void dronecan_param_init(void)
+{
+    
+
+    g_dronecan_param.param_num_statistics = 0;
+
+    dronecan_param_register(&param_int);    ///> 注册参数
+    dronecan_param_register(&param_real);
+    dronecan_param_register(&param_boolean);
+    dronecan_param_register(&param_string);
+
+    NODE_REQUEST_ADD(UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_ID, UAVCAN_PROTOCOL_PARAM_GETSET_REQUEST_SIGNATURE, dronecan_param_handle_getset);
+    NODE_REQUEST_ADD(UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_ID, UAVCAN_PROTOCOL_PARAM_EXECUTEOPCODE_RESPONSE_SIGNATURE, dronecan_param_handle_execute_opcode);
+    
+}
+
+
+
+
+

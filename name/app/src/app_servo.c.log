@@ -1,0 +1,30 @@
+/*
+ * @Author: qtf
+ * @Date: 2026-08-13 16:28:34
+ * @LastEditors: Please set LastEditors
+ * @LastEditTime: 2026-08-13 17:21:06
+ * @FilePath: \mspm0g3570_dronecan\app\src\app_servo.c
+ * @Description: 
+ * 
+ */
+#include "app_servo.h"
+#include "dronecan.h"
+
+
+
+static void app_get_target_position(float cmd)
+{
+    dronecan_actuator.position = cmd;
+}
+
+void app_servo_init(void)
+{
+    dronecan_init();
+    dronecan_actuator.callback.unitless_callback = app_get_target_position;
+}
+
+
+
+
+
+
