@@ -10,14 +10,18 @@ __pycache__/
 venv/
 ENV/
 
-# PyInstaller 打包产物
+# PyInstaller 打包产物 (保留随仓分发的单文件可执行程序)
 build/
-dist/
+dist/*
+!dist/renamer.exe
 *.spec
 
 # 运行测试产生的临时输出目录
 output/
 *_output/
+
+# 个人私有笔记目录
+_notes/
 
 # VSCode 个人配置 (保留标准调试文件)
 .vscode/*
